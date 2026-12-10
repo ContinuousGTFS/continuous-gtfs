@@ -12,12 +12,11 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import partial
 from typing import Any
 
 import polars as pl
 
-from ..canonical_zip import pack_entries
+from ..canonical_zip import StreamedContent, pack_entries
 from ..clock import system_now
 from ..context import PipelineContext
 from ..executor import PipelineExecutor
@@ -194,18 +193,17 @@ def package_zip(datasets: dict[str, pl.DataFrame], *, compress: bool = True) -> 
             --quick dev runs when the zip is only produced for inspection,
             not for distribution.
     """
-    # Each member's CSV is encoded only when the packer writes it, so peak
-    # memory holds one table's bytes beside the archive, not all of them.
+    # Each member's CSV is written in pieces straight into the archive's
+    # DEFLATE stream (canonical_zip.StreamedContent): peak memory holds the
+    # archive's compressed bytes, never a table's whole CSV. The bytes are
+    # those of rendering the whole CSV and packing it at once.
     return pack_entries(
-        ((filename, partial(_csv_bytes, df)) for filename, df in datasets.items()),
+        (
+            (filename, StreamedContent(df.write_csv))
+            for filename, df in datasets.items()
+        ),
         compress=compress,
     )
-
-
-def _csv_bytes(df: pl.DataFrame) -> bytes:
-    buf = io.BytesIO()
-    df.write_csv(buf)
-    return buf.getvalue()
 
 
 def validate_gtfs(datasets: dict[str, pl.DataFrame]) -> dict[str, list[str]]:
