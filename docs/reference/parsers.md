@@ -6,3 +6,5 @@
 The `content_kind` parser registry that turns input bytes into the objects steps read.
 
 ::: continuous_gtfs.parsers
+
+::: continuous_gtfs.schedule_zip

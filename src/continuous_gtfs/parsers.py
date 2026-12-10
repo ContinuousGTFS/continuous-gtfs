@@ -66,11 +66,14 @@ def known_kinds() -> set[str]:
 
 
 @register_parser("gtfs_schedule_zip")
-def _parse_schedule_zip(raw: bytes) -> dict[str, Any]:
-    """GTFS schedule zip → dict of filename → polars.DataFrame."""
-    from .pipelines.schedule import extract_zip
+def _parse_schedule_zip(raw: bytes) -> Any:
+    """GTFS schedule zip → ScheduleZip, a read-only mapping of filename →
+    polars.DataFrame whose members are parsed on first read
+    (specs/transform-framework.md §PipelineContext). ``dict(value)`` gives
+    the eager ``extract_zip`` dict."""
+    from .schedule_zip import ScheduleZip
 
-    return extract_zip(raw)
+    return ScheduleZip(raw)
 
 
 @register_parser("csv_table")

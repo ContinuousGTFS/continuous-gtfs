@@ -129,7 +129,7 @@ Each input's bytes are parsed by the framework's parser registry according to th
 
 | content_kind | Value shape |
 |--------------|-------------|
-| `gtfs_schedule_zip` | `dict[str, polars.DataFrame]` keyed by GTFS filename |
+| `gtfs_schedule_zip` | `ScheduleZip`, a read-only mapping of GTFS filename to `polars.DataFrame` (all string columns); each file is parsed the first time a step reads it |
 | `csv_table` | `polars.DataFrame` (all string columns) |
 | `gtfs_rt_protobuf` | `gtfs_realtime_pb2.FeedMessage` |
 | `opaque_bytes` | raw `bytes` (escape hatch) |

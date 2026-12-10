@@ -22,6 +22,7 @@ from ..clock import system_now
 from ..context import PipelineContext
 from ..executor import PipelineExecutor
 from ..results import ExecutionResult
+from ..schedule_zip import MemberParseFailed, _read_member
 from ..step import Step
 
 logger = logging.getLogger(__name__)
@@ -160,17 +161,21 @@ def run_schedule_pipeline(
 
 
 def extract_zip(zip_bytes: bytes) -> dict[str, pl.DataFrame]:
-    """Extract GTFS zip to dict of filename -> DataFrame (all string columns)."""
+    """Extract GTFS zip to dict of filename -> DataFrame (all string columns).
+
+    Parses every member now. A pipeline's inputs come from
+    ``parsers.parse``, which returns a ``ScheduleZip`` that parses each
+    member on first read with the same reader; this eager form stays for
+    callers that want every table at once.
+    """
     datasets: dict[str, pl.DataFrame] = {}
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         for name in zf.namelist():
             if name.endswith(".txt"):
-                with zf.open(name) as f:
-                    try:
-                        df = pl.read_csv(f, infer_schema_length=0)
-                        datasets[name] = df
-                    except Exception as e:
-                        logger.warning("Skipping unparseable %s: %s", name, e)
+                try:
+                    datasets[name] = _read_member(zf, name)
+                except MemberParseFailed as e:
+                    logger.warning("Skipping unparseable %s: %s", name, e.__cause__)
     return datasets
 
 
