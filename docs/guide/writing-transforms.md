@@ -65,11 +65,13 @@ Each `content_kind` determines the shape transforms see when they read the input
 
 | content_kind | `ctx.inputs[name]` shape |
 |--------------|--------------------------|
-| `gtfs_schedule_zip` | `dict[str, polars.DataFrame]` keyed by GTFS filename |
+| `gtfs_schedule_zip` | `ScheduleZip`, a read-only mapping of GTFS filename to `polars.DataFrame` (all string columns); each file is parsed the first time a step reads it |
 | `csv_table` | `polars.DataFrame` (all string columns) |
 | `gtfs_rt_protobuf` | `gtfs_realtime_pb2.FeedMessage` |
 | `opaque_bytes` | raw `bytes` |
 | `file_tree` | `FileTree` — a read-only directory-tree root over the archived zip (stdlib `Traversable`: `is_dir()`/`is_file()`, `/` descends, `iterdir()` lists name-sorted, `rglob()` walks, `read_bytes()`/`read_text()` per file) |
+
+A `gtfs_schedule_zip` input parses each file the first time a step reads it, so a large feed costs memory only for the files the pipeline reads. `name in schedule`, `len()`, iteration and `keys()` parse nothing; `schedule[name]` and `schedule.get(name)` parse that file once; `items()`, `values()` and `dict(schedule)` parse every file. When a step needs a few files of a large input, read them by name and pass the input itself, not a `dict()` copy of it.
 
 Every run is validated against this manifest — every required input supplied, no undeclared inputs, each input's `content_kind` matching its declaration — and fails the run before any transform executes if a check fails. The CLI uses the same manifest to resolve `--input` flags in local runs (see [CLI: Inputs](cli.md#inputs)). Pipelines without an `INPUTS` manifest fail at scan time.
 

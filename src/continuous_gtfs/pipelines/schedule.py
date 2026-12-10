@@ -12,16 +12,16 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
-from functools import partial
 from typing import Any
 
 import polars as pl
 
-from ..canonical_zip import pack_entries
+from ..canonical_zip import StreamedContent, pack_entries
 from ..clock import system_now
 from ..context import PipelineContext
 from ..executor import PipelineExecutor
 from ..results import ExecutionResult
+from ..schedule_zip import MemberParseFailed, _read_member
 from ..step import Step
 
 logger = logging.getLogger(__name__)
@@ -160,17 +160,21 @@ def run_schedule_pipeline(
 
 
 def extract_zip(zip_bytes: bytes) -> dict[str, pl.DataFrame]:
-    """Extract GTFS zip to dict of filename -> DataFrame (all string columns)."""
+    """Extract GTFS zip to dict of filename -> DataFrame (all string columns).
+
+    Parses every member now. A pipeline's inputs come from
+    ``parsers.parse``, which returns a ``ScheduleZip`` that parses each
+    member on first read with the same reader; this eager form stays for
+    callers that want every table at once.
+    """
     datasets: dict[str, pl.DataFrame] = {}
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
         for name in zf.namelist():
             if name.endswith(".txt"):
-                with zf.open(name) as f:
-                    try:
-                        df = pl.read_csv(f, infer_schema_length=0)
-                        datasets[name] = df
-                    except Exception as e:
-                        logger.warning("Skipping unparseable %s: %s", name, e)
+                try:
+                    datasets[name] = _read_member(zf, name)
+                except MemberParseFailed as e:
+                    logger.warning("Skipping unparseable %s: %s", name, e.__cause__)
     return datasets
 
 
@@ -189,18 +193,17 @@ def package_zip(datasets: dict[str, pl.DataFrame], *, compress: bool = True) -> 
             --quick dev runs when the zip is only produced for inspection,
             not for distribution.
     """
-    # Each member's CSV is encoded only when the packer writes it, so peak
-    # memory holds one table's bytes beside the archive, not all of them.
+    # Each member's CSV is written in pieces straight into the archive's
+    # DEFLATE stream (canonical_zip.StreamedContent): peak memory holds the
+    # archive's compressed bytes, never a table's whole CSV. The bytes are
+    # those of rendering the whole CSV and packing it at once.
     return pack_entries(
-        ((filename, partial(_csv_bytes, df)) for filename, df in datasets.items()),
+        (
+            (filename, StreamedContent(df.write_csv))
+            for filename, df in datasets.items()
+        ),
         compress=compress,
     )
-
-
-def _csv_bytes(df: pl.DataFrame) -> bytes:
-    buf = io.BytesIO()
-    df.write_csv(buf)
-    return buf.getvalue()
 
 
 def validate_gtfs(datasets: dict[str, pl.DataFrame]) -> dict[str, list[str]]:

@@ -20,6 +20,7 @@ from google.transit import gtfs_realtime_pb2 as gtfs_rt
 from .clock import system_now
 from .context import PipelineContext
 from .results import ExecutionResult, StepResult
+from .schedule_zip import ScheduleZip
 from .step import CHECK_FAILED, CHECK_MUTATED_VIEW, Step
 
 logger = logging.getLogger(__name__)
@@ -422,11 +423,15 @@ def _input_copy(value: Any) -> Any:
     the output, so inputs are copied like the output: DataFrames cloned,
     FeedMessages copied, an inner mapping (a gtfs_schedule_zip's files)
     re-wrapped read-only over copies. Immutable values (bytes, a FileTree)
-    are shared."""
+    are shared. A ScheduleZip (a parsed gtfs_schedule_zip) gets a view that
+    clones each member as the check reads it, so a member no check reads is
+    never parsed for the checks phase."""
     if isinstance(value, pl.DataFrame):
         return value.clone()
     if isinstance(value, gtfs_rt.FeedMessage):
         return _copy_feed(value)
+    if isinstance(value, ScheduleZip):
+        return value.check_view()
     if isinstance(value, Mapping):
         return MappingProxyType({k: _input_copy(v) for k, v in value.items()})
     return value

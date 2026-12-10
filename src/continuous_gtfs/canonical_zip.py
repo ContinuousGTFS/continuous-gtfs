@@ -27,7 +27,9 @@ encoding for published outputs (specs/asset-registry.md §Output Assets,
 "Schedule packaging is byte-deterministic"). Every rule above holds
 except the method: entries are raw DEFLATE (method 8) at a pinned level.
 Its bytes are stable for one zlib build, which is what the output dedup
-needs; the cross-language golden vector covers the STORE encoding only.
+needs, and do not depend on how an entry's content is split into the
+pieces it is written in (``StreamedContent``); the cross-language golden
+vector covers the STORE encoding only.
 
 No ZIP64: more than 65,535 entries or any 32-bit overflow is refused
 with a clear error rather than written as a corrupt archive. A
@@ -73,12 +75,71 @@ def _validate_path(path: str) -> None:
             raise CanonicalZipError(f"invalid entry path: {path!r}")
 
 
-def _deflate(content: bytes) -> bytes:
-    compressor = zlib.compressobj(_DEFLATE_LEVEL, zlib.DEFLATED, -15)
-    return compressor.compress(content) + compressor.flush()
+class StreamedContent:
+    """Content an entry's writer produces in pieces.
+
+    ``write_to(sink)`` is called once, when the entry is written, and calls
+    ``sink.write(piece)`` any number of times (``sink.flush()`` is allowed
+    and does nothing). The packer computes the CRC and size as the pieces
+    arrive and deflates them into the archive, so neither the whole content
+    nor its deflated copy is ever held. ``df.write_csv`` is such a writer.
+    """
+
+    __slots__ = ("write_to",)
+
+    def __init__(self, write_to: Callable[[_EntrySink], object]) -> None:
+        self.write_to = write_to
 
 
-Content = bytes | Callable[[], bytes]
+Content = bytes | Callable[[], bytes] | StreamedContent
+
+
+class _EntrySink:
+    """One entry's data, written into the archive as it arrives.
+
+    The DEFLATE stream is fed with ``compress()`` only (``Z_NO_FLUSH``) and
+    finished with one ``flush()`` (``Z_FINISH``). zlib's output for a given
+    level, window and input does not depend on how the input is split across
+    ``compress()`` calls when nothing flushes in between, so the stream is
+    the one a single ``compress(content) + flush()`` makes: the archive's
+    bytes do not change with how a writer splits its content
+    (tests/test_package_zip_stream.py pins this). ``flush()`` on the sink is
+    a no-op for the same reason: a zlib flush there would add a sync marker.
+    """
+
+    __slots__ = ("_out", "_compressor", "crc", "size", "compressed_size")
+
+    def __init__(self, out: io.BytesIO, compress: bool) -> None:
+        self._out = out
+        self._compressor = (
+            zlib.compressobj(_DEFLATE_LEVEL, zlib.DEFLATED, -15) if compress else None
+        )
+        self.crc = 0
+        self.size = 0
+        self.compressed_size = 0
+
+    def write(self, data: bytes | bytearray | memoryview) -> int:
+        view = memoryview(data).cast("B")
+        n = view.nbytes
+        if not n:
+            return 0
+        self.crc = zlib.crc32(view, self.crc)
+        self.size += n
+        piece = self._compressor.compress(view) if self._compressor else view
+        if piece:
+            self.compressed_size += len(piece)
+            self._out.write(piece)
+        return n
+
+    def flush(self) -> None:
+        """Called by writers such as polars; deliberately not a zlib flush."""
+
+    def finish(self) -> None:
+        if self._compressor is not None:
+            tail = self._compressor.flush()
+            self._compressor = None
+            self.compressed_size += len(tail)
+            self._out.write(tail)
 
 
 def pack_entries(
@@ -88,9 +149,11 @@ def pack_entries(
 
     Input order is irrelevant — entries are sorted here, by the UTF-8
     bytes of their path. Duplicate or invalid paths are refused before
-    any content is read. ``content`` may be a zero-argument callable
-    returning the bytes: it is called only when its entry is written, so
-    a caller encoding large members holds one member's bytes at a time.
+    any content is read. ``content`` is the entry's bytes, a zero-argument
+    callable returning them (called only when its entry is written), or a
+    :class:`StreamedContent` whose writer produces them in pieces. Every
+    form yields the same archive bytes for the same content. A streamed
+    entry holds only its compressed bytes, in the archive itself.
     ``compress=True`` selects the DEFLATE variant (module docstring);
     the default is the STORE encoding tree paths are pinned to.
     """
@@ -115,37 +178,35 @@ def pack_entries(
             path,
             b"",
         )  # drop the reference so each member is freed once written
-        content = source() if callable(source) else source
-        del source
         name = path.encode("utf-8")
-        if len(content) > _MAX_U32:
-            raise CanonicalZipError(f"entry {path!r} is {len(content)} bytes; no ZIP64")
-        crc = zlib.crc32(content) & 0xFFFFFFFF
-        data = _deflate(content) if compress else content
-        if len(data) > _MAX_U32:
-            raise CanonicalZipError(f"entry {path!r} compresses past 4 GiB; no ZIP64")
         offset = out.tell()
         if offset > _MAX_U32:
             raise CanonicalZipError(
                 f"archive exceeds 4 GiB at entry {path!r}; no ZIP64"
             )
-        local_header = struct.pack(
-            "<IHHHHHIIIHH",
-            _LFH_SIG,
-            _VERSION,
-            _FLAGS,
-            method,
-            _DOS_TIME,
-            _DOS_DATE,
-            crc,
-            len(data),
-            len(content),
-            len(name),
-            0,  # extra length
-        )
-        out.write(local_header)
+        # The local header's CRC and sizes are known only once the data is
+        # written: write it with zeros there, then fill them in. The finished
+        # header is the one the data would have had written up front.
+        out.write(_local_header(method, 0, 0, 0, name))
         out.write(name)
-        out.write(data)
+        sink = _EntrySink(out, compress)
+        if isinstance(source, StreamedContent):
+            source.write_to(sink)
+        else:
+            content = source() if callable(source) else source
+            sink.write(content)
+            del content
+        del source
+        sink.finish()
+        if sink.size > _MAX_U32:
+            raise CanonicalZipError(f"entry {path!r} is {sink.size} bytes; no ZIP64")
+        if sink.compressed_size > _MAX_U32:
+            raise CanonicalZipError(f"entry {path!r} compresses past 4 GiB; no ZIP64")
+        crc = sink.crc & 0xFFFFFFFF
+        end = out.tell()
+        out.seek(offset)
+        out.write(_local_header(method, crc, sink.compressed_size, sink.size, name))
+        out.seek(end)
         central += struct.pack(
             "<IHHHHHHIIIHHHHHII",
             _CDH_SIG,
@@ -156,8 +217,8 @@ def pack_entries(
             _DOS_TIME,
             _DOS_DATE,
             crc,
-            len(data),
-            len(content),
+            sink.compressed_size,
+            sink.size,
             len(name),
             0,  # extra length
             0,  # comment length
@@ -167,8 +228,6 @@ def pack_entries(
             offset,
         )
         central += name
-        # Release this member before the next one is encoded.
-        del content, data
 
     cd_offset = out.tell()
     out.write(central)
@@ -187,6 +246,25 @@ def pack_entries(
     )
     # getvalue() hands back the buffer without a further copy.
     return out.getvalue()
+
+
+def _local_header(
+    method: int, crc: int, compressed_size: int, size: int, name: bytes
+) -> bytes:
+    return struct.pack(
+        "<IHHHHHIIIHH",
+        _LFH_SIG,
+        _VERSION,
+        _FLAGS,
+        method,
+        _DOS_TIME,
+        _DOS_DATE,
+        crc,
+        compressed_size,
+        size,
+        len(name),
+        0,  # extra length
+    )
 
 
 def pack_tree(root: Path) -> bytes:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import polars as pl
@@ -48,7 +49,7 @@ def test_load_inputs_schedule_zip_via_manifest(tmp_path):
 
     manifest = {"schedule": "gtfs_schedule_zip"}
     inputs = load_inputs([f"schedule={zip_path}"], manifest)
-    assert isinstance(inputs["schedule"], dict)
+    assert isinstance(inputs["schedule"], Mapping)
     assert "test.txt" in inputs["schedule"]
     assert isinstance(inputs["schedule"]["test.txt"], pl.DataFrame)
     assert inputs["schedule"]["test.txt"]["v"].to_list() == ["a"]

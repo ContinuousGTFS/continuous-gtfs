@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import zipfile
+from collections.abc import Mapping
 
 import polars as pl
 import pytest
@@ -27,7 +28,7 @@ class TestOpaqueBytes:
 
 
 class TestScheduleZip:
-    def test_parses_to_dict_of_dataframes(self):
+    def test_parses_to_a_mapping_of_dataframes(self):
         raw = _make_schedule_zip(
             {
                 "stops.txt": "stop_id,stop_name\nA,Foo\nB,Bar\n",
@@ -35,7 +36,9 @@ class TestScheduleZip:
             }
         )
         result = parse("gtfs_schedule_zip", raw)
-        assert isinstance(result, dict)
+        # A read-only mapping whose members parse on first read
+        # (tests/test_schedule_zip.py); dict(result) is the eager dict.
+        assert isinstance(result, Mapping)
         assert set(result.keys()) == {"stops.txt", "routes.txt"}
         assert isinstance(result["stops.txt"], pl.DataFrame)
         assert result["stops.txt"]["stop_id"].to_list() == ["A", "B"]

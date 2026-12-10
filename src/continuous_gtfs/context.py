@@ -32,7 +32,8 @@ class PipelineContext:
             step runs. The shape of each value depends on the source
             asset's content_kind (see
             specs/asset-registry.md §Content Kinds):
-              gtfs_schedule_zip  → dict[str, polars.DataFrame]
+              gtfs_schedule_zip  → ScheduleZip, a read-only
+                                   Mapping[str, polars.DataFrame]
               csv_table          → polars.DataFrame
               gtfs_rt_protobuf   → gtfs_realtime_pb2.FeedMessage
               opaque_bytes       → bytes
@@ -47,6 +48,10 @@ class PipelineContext:
             (the dict[filename → DataFrame] for a gtfs_schedule_zip
             input) are also wrapped, so
             `ctx.inputs["schedule"]["stops.txt"] = ...` raises too.
+            A gtfs_schedule_zip input made by the parser registry is a
+            ScheduleZip: already read-only, it is kept as is (not copied),
+            and each of its members is parsed when a step first reads it
+            (see continuous_gtfs.schedule_zip).
             Polars DataFrame values are NOT deep-frozen: a transform
             that calls a polars in-place method (drop_in_place, etc.)
             on a value could still mutate the underlying DataFrame.
@@ -106,6 +111,9 @@ class PipelineContext:
         # copy-into-output pattern — dict() on any Mapping produces a
         # fresh mutable dict, so InitScheduleOutput's
         # `ctx.output = dict(ctx.inputs[name])` is unaffected.
+        # Only a plain dict is copied: any other Mapping (a ScheduleZip,
+        # whose members are parsed on first read) is already read-only, and
+        # copying it with dict() would parse every member up front.
         if isinstance(self.inputs, MappingProxyType):
             return
         wrapped: dict[str, Any] = {}
